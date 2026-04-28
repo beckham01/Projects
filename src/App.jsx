@@ -1,225 +1,412 @@
 import { useState, useCallback, useMemo } from "react";
 import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell,
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
+  LineChart, Line,
 } from "recharts";
 
-// ── Persistence ───────────────────────────────────────────────────────────────
-const STORE_KEY = "hndx_budget_v4";
+// ── Storage ───────────────────────────────────────────────────────────────────
+const STORE_KEY = "hendrix_budget_v4";
+const LOW_INCOME_THRESHOLD = 150000;
+const LOW_INCOME_CLOTHES_CAP = 10000;
 
-function load() {
-  try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch { return {}; }
+const defaultData = {
+  assumptions: {
+    fixedIncome: 90000,
+    necessities: 30000,
+    loanRepayment: 60000,
+    windfall: 1000000,
+    phoneCost: 300000,
+    investPct: 0.15,
+    loanDownPct: 0.25,
+    spendPct: 0.20,
+    clothesPct: 0.20,
+    wfLoanPct: 0.50,
+    wfInvPct: 0.20,
+    wfEfPct: 0.20,
+    wfSpendPct: 0.10,
+    loanBalance: 500000,
+    receivables: 140000,
+  },
+  variableLog: [],
+};
+
+function loadData() {
+  try { return JSON.parse(localStorage.getItem(STORE_KEY)) || defaultData; }
+  catch { return defaultData; }
 }
-function save(d) {
+function saveData(d) {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch {}
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+const fmt  = n => "₦" + Math.round(n || 0).toLocaleString("en-NG");
+const pct  = n => ((n || 0) * 100).toFixed(0) + "%";
+
+function clothesAmt(total, clothesPct) {
+  const raw = total * clothesPct;
+  return total > 0 && total < LOW_INCOME_THRESHOLD ? Math.min(raw, LOW_INCOME_CLOTHES_CAP) : raw;
 }
 
 // ── Theme ─────────────────────────────────────────────────────────────────────
 const C = {
-  bg:         "#0B0F1A",
-  grad:       "linear-gradient(135deg, #0B0F1A 0%, #161B2E 100%)",
-  card:       "rgba(30,41,59,0.55)",
-  border:     "rgba(255,255,255,0.08)",
-  gold:       "#F59E0B",
-  teal:       "#10B981",
-  blue:       "#3B82F6",
-  red:        "#EF4444",
-  purple:     "#8B5CF6",
-  orange:     "#F97316",
-  pink:       "#EC4899",
-  text:       "#F8FAFC",
-  muted:      "#94A3B8",
-};
-
-const PALETTE = [C.teal, C.blue, C.purple, C.gold, C.orange, C.pink, C.red];
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-const fmt  = n => "₦" + Math.round(n || 0).toLocaleString("en-NG");
-const uid  = ()  => Math.random().toString(36).slice(2);
-const now  = ()  => new Date().toISOString().split("T")[0];
-const monthKey = (y, m) => `${y}-${String(m + 1).padStart(2, "0")}`;
-const monthLabel = key => {
-  const [y, m] = key.split("-");
-  return new Date(+y, +m - 1).toLocaleString("default", { month: "long", year: "numeric" });
+  bg:          "#080C14",
+  card:        "#0F1623",
+  border:      "#1E2D45",
+  gold:        "#F0B429",
+  teal:        "#2DD4BF",
+  blue:        "#3B82F6",
+  red:         "#F87171",
+  green:       "#34D399",
+  purple:      "#A78BFA",
+  orange:      "#F97316",
+  text:        "#E2E8F0",
+  muted:       "#64748B",
+  dim:         "#334155",
 };
 
 // ── UI Primitives ─────────────────────────────────────────────────────────────
 const Card = ({ children, style = {} }) => (
-  <div style={{
-    background: C.card, backdropFilter: "blur(12px)",
-    border: `1px solid ${C.border}`, borderRadius: 20,
-    padding: 24, boxShadow: "0 8px 32px rgba(0,0,0,0.4)", ...style,
-  }}>{children}</div>
-);
-
-const Btn = ({ children, color = C.teal, onClick, disabled, style = {}, small }) => (
-  <button onClick={onClick} disabled={disabled} style={{
-    background: color, color: color === "transparent" ? C.muted : C.bg,
-    border: color === "transparent" ? `1px solid ${C.border}` : "none",
-    borderRadius: 10, padding: small ? "6px 12px" : "12px 20px",
-    fontWeight: 800, fontSize: small ? 11 : 13,
-    cursor: disabled ? "not-allowed" : "pointer",
-    opacity: disabled ? 0.45 : 1, transition: "opacity 0.2s",
-    textTransform: "uppercase", letterSpacing: 0.5, ...style,
-  }}>{children}</button>
-);
-
-const Field = ({ label, ...props }) => (
-  <div>
-    {label && <div style={{ color: C.muted, fontSize: 11, fontWeight: 600, marginBottom: 5, textTransform: "uppercase", letterSpacing: 0.8 }}>{label}</div>}
-    <input {...props} style={{
-      width: "100%", background: "rgba(0,0,0,0.25)",
-      border: `1px solid ${C.border}`, borderRadius: 10,
-      padding: "11px 14px", color: C.text, fontSize: 14,
-      outline: "none", boxSizing: "border-box",
-      fontFamily: "inherit",
-    }}
-      onFocus={e => (e.target.style.borderColor = C.blue)}
-      onBlur={e  => (e.target.style.borderColor = C.border)}
-    />
+  <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, padding: "20px 24px", ...style }}>
+    {children}
   </div>
 );
 
-// Progress bar with label
-const ProgressRow = ({ label, spent, budget, color }) => {
-  const pct   = budget > 0 ? Math.min(100, (spent / budget) * 100) : 0;
-  const over  = spent > budget && budget > 0;
+const SectionTitle = ({ children, accent = C.gold }) => (
+  <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
+    <div style={{ width: 3, height: 18, background: accent, borderRadius: 2 }} />
+    <span style={{ color: C.text, fontSize: 13, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase" }}>{children}</span>
+  </div>
+);
+
+const StatBadge = ({ label, value, color, sub }) => (
+  <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 18px", borderLeft: `3px solid ${color}` }}>
+    <div style={{ color: C.muted, fontSize: 10, letterSpacing: 1.5, textTransform: "uppercase", marginBottom: 5 }}>{label}</div>
+    <div style={{ color, fontSize: 20, fontWeight: 800, fontFamily: "monospace" }}>{value}</div>
+    {sub && <div style={{ color: C.muted, fontSize: 11, marginTop: 3 }}>{sub}</div>}
+  </div>
+);
+
+const ProgressBar = ({ value, max, color = C.gold, label }) => {
+  const p = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
   return (
-    <div style={{ marginBottom: 18 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-        <span style={{ fontWeight: 700, fontSize: 13 }}>{label}</span>
-        <span style={{ fontSize: 12, fontFamily: "monospace" }}>
-          <span style={{ color: over ? C.red : C.text }}>{fmt(spent)}</span>
-          {budget > 0 && <span style={{ color: C.muted }}> / {fmt(budget)}</span>}
-        </span>
-      </div>
-      {budget > 0 && (
-        <div style={{ height: 8, background: "rgba(255,255,255,0.07)", borderRadius: 8 }}>
-          <div style={{
-            height: "100%", borderRadius: 8, transition: "width 0.4s",
-            width: `${pct}%`,
-            background: over ? C.red : `linear-gradient(90deg, ${color}, ${color}aa)`,
-          }} />
+    <div>
+      {label && (
+        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
+          <span style={{ color: C.muted, fontSize: 12 }}>{label}</span>
+          <span style={{ color, fontSize: 12, fontFamily: "monospace" }}>{p}%</span>
         </div>
       )}
+      <div style={{ height: 6, background: C.border, borderRadius: 99 }}>
+        <div style={{ width: p + "%", height: "100%", background: color, borderRadius: 99, transition: "width 0.5s ease" }} />
+      </div>
     </div>
   );
 };
 
-// ── Month Picker ──────────────────────────────────────────────────────────────
-function MonthPicker({ current, onChange }) {
-  const d = new Date(current + "-01");
-  const prev = () => { d.setMonth(d.getMonth() - 1); onChange(monthKey(d.getFullYear(), d.getMonth())); };
-  const next = () => { d.setMonth(d.getMonth() + 1); onChange(monthKey(d.getFullYear(), d.getMonth())); };
+// Inline editable number field
+const InlineNum = ({ value, onChange, prefix = "₦", isPct }) => {
+  const [editing, setEditing] = useState(false);
+  const [raw, setRaw] = useState("");
+  const display = isPct ? pct(value) : fmt(value);
+
+  if (editing) {
+    return (
+      <input
+        autoFocus
+        type="number"
+        defaultValue={value}
+        onChange={e => setRaw(e.target.value)}
+        onBlur={() => { onChange(parseFloat(raw) || value); setEditing(false); }}
+        onKeyDown={e => { if (e.key === "Enter") { onChange(parseFloat(raw) || value); setEditing(false); } if (e.key === "Escape") setEditing(false); }}
+        style={{
+          background: "rgba(0,0,0,0.4)", border: `1px solid ${C.gold}`,
+          borderRadius: 6, padding: "4px 8px", color: C.gold,
+          fontFamily: "monospace", fontSize: 13, fontWeight: 700,
+          width: 100, outline: "none",
+        }}
+      />
+    );
+  }
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-      <button onClick={prev} style={{ background: "rgba(255,255,255,0.06)", border: `1px solid ${C.border}`, color: C.text, borderRadius: 8, width: 32, height: 32, cursor: "pointer", fontSize: 16 }}>‹</button>
-      <span style={{ fontWeight: 800, fontSize: 16, minWidth: 160, textAlign: "center" }}>{monthLabel(current)}</span>
-      <button onClick={next} style={{ background: "rgba(255,255,255,0.06)", border: `1px solid ${C.border}`, color: C.text, borderRadius: 8, width: 32, height: 32, cursor: "pointer", fontSize: 16 }}>›</button>
+    <span
+      onClick={() => { setRaw(String(value)); setEditing(true); }}
+      title="Click to edit"
+      style={{ color: C.text, fontFamily: "monospace", fontSize: 13, fontWeight: 700, cursor: "pointer", borderBottom: `1px dashed ${C.dim}`, paddingBottom: 1 }}
+    >{display}</span>
+  );
+};
+
+const CustomTooltip = ({ active, payload }) => {
+  if (!active || !payload?.length) return null;
+  return (
+    <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 14px" }}>
+      <div style={{ color: payload[0].payload?.color || C.gold, fontWeight: 700, fontSize: 12 }}>{payload[0].name}</div>
+      <div style={{ color: C.text, fontFamily: "monospace", fontSize: 14 }}>{fmt(payload[0].value)}</div>
     </div>
   );
-}
+};
 
-// ── Dashboard Tab ─────────────────────────────────────────────────────────────
-function Dashboard({ month, categories, expenses, income }) {
-  const totalBudget  = categories.reduce((s, c) => s + (c.budget || 0), 0);
-  const totalSpent   = expenses.reduce((s, e) => s + e.amount, 0);
-  const remaining    = income - totalSpent;
-  const unbudgeted   = income - totalBudget;
+// ── Overview Tab ──────────────────────────────────────────────────────────────
+function Overview({ A, log, onUpdateA }) {
+  const totalVariable = log.reduce((s, e) => s + e.amount, 0);
+  const varInv     = totalVariable * A.investPct;
+  const varLoan    = totalVariable * A.loanDownPct;
+  const varSpendH  = totalVariable * A.spendPct;
+  const varSpendGF = totalVariable * A.spendPct;
+  const varClothes = clothesAmt(totalVariable, A.clothesPct);
+  const allocatable = A.windfall - A.phoneCost;
+  const wfLoan     = allocatable * A.wfLoanPct;
+  const loanPaid   = wfLoan + varLoan;
+  const remaining  = Math.max(0, A.loanBalance - loanPaid);
+  const monthsLeft = remaining > 0 ? Math.ceil(remaining / A.loanRepayment) : 0;
+  const fixedRem   = A.fixedIncome - A.necessities - A.loanRepayment;
 
-  const pieData = categories
-    .map((c, i) => ({ name: c.name, value: c.budget || 0, color: PALETTE[i % PALETTE.length] }))
-    .filter(d => d.value > 0);
+  const fixedPie = [
+    { name: "Necessities",    value: A.necessities,    color: C.red  },
+    { name: "Loan Repayment", value: A.loanRepayment,  color: C.blue },
+  ];
+  const varPie = [
+    { name: "Investment",   value: varInv,     color: C.teal   },
+    { name: "Loan Paydown", value: varLoan,    color: C.blue   },
+    { name: "Hendrix",      value: varSpendH,  color: C.gold   },
+    { name: "GF",           value: varSpendGF, color: C.purple },
+    { name: "Clothes",      value: varClothes, color: C.orange },
+  ];
 
   return (
-    <div style={{ display: "grid", gap: 20 }}>
-      {/* Top stats */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12 }}>
-        {[
-          { label: "Income",         value: fmt(income),      color: C.teal   },
-          { label: "Total Budgeted", value: fmt(totalBudget), color: C.blue   },
-          { label: "Spent So Far",   value: fmt(totalSpent),  color: C.orange },
-          { label: "Remaining",      value: fmt(remaining),   color: remaining >= 0 ? C.gold : C.red },
-        ].map(s => (
-          <div key={s.label} style={{ background: "rgba(255,255,255,0.03)", padding: 16, borderRadius: 16, borderLeft: `4px solid ${s.color}` }}>
-            <div style={{ color: C.muted, fontSize: 10, fontWeight: 600, textTransform: "uppercase", letterSpacing: 1, marginBottom: 4 }}>{s.label}</div>
-            <div style={{ color: C.text, fontSize: 18, fontWeight: 800, fontFamily: "monospace" }}>{s.value}</div>
+    <div style={{ display: "grid", gap: 16 }}>
+      {/* Alert banner */}
+      {fixedRem <= 0 && (
+        <div style={{ background: `${C.red}18`, border: `1px solid ${C.red}44`, borderRadius: 12, padding: "12px 16px", display: "flex", gap: 10, alignItems: "flex-start" }}>
+          <span style={{ fontSize: 18 }}>⚠️</span>
+          <div>
+            <div style={{ color: C.red, fontWeight: 700, fontSize: 12, letterSpacing: 0.5 }}>FIXED INCOME FULLY COMMITTED</div>
+            <div style={{ color: C.muted, fontSize: 11, marginTop: 2 }}>Fixed income covers necessities + loans only. Everything else depends on variable income.</div>
           </div>
-        ))}
-      </div>
-
-      {income === 0 && (
-        <div style={{ textAlign: "center", padding: 32, color: C.muted, background: "rgba(255,255,255,0.02)", borderRadius: 16, border: `1px dashed ${C.border}` }}>
-          Set your income and add expense categories to get started.
         </div>
       )}
 
-      {/* Spending per category */}
-      {categories.length > 0 && (
-        <Card>
-          <h3 style={{ margin: "0 0 20px", fontSize: 15 }}><span style={{ color: C.gold }}>●</span> Spending by Category</h3>
-          {categories.map((c, i) => {
-            const spent = expenses.filter(e => e.categoryId === c.id).reduce((s, e) => s + e.amount, 0);
-            return <ProgressRow key={c.id} label={c.name} spent={spent} budget={c.budget} color={PALETTE[i % PALETTE.length]} />;
-          })}
-        </Card>
-      )}
+      {/* Stat grid */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <StatBadge label="Fixed Income"    value={fmt(A.fixedIncome)} color={C.gold}  sub="Monthly guaranteed" />
+        <StatBadge label="Fixed Remainder" value={fmt(fixedRem)} color={fixedRem <= 0 ? C.red : C.green} sub="After necessities + loans" />
+        <StatBadge label="Variable Logged" value={fmt(totalVariable)} color={C.teal}  sub={`${log.length} entries`} />
+        <StatBadge label="Loan Balance"    value={fmt(remaining)} color={C.blue} sub={monthsLeft > 0 ? `~${monthsLeft} months left` : "Cleared!"} />
+      </div>
 
-      {/* Budget allocation pie */}
-      {pieData.length > 0 && (
+      {/* Fixed income split */}
+      <Card>
+        <SectionTitle accent={C.red}>Fixed Income Allocation</SectionTitle>
+        <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
+          <div style={{ flexShrink: 0, width: 130, height: 130 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie data={fixedPie} dataKey="value" innerRadius={38} outerRadius={60} paddingAngle={3}>
+                  {fixedPie.map((d, i) => <Cell key={i} fill={d.color} />)}
+                </Pie>
+                <Tooltip content={<CustomTooltip />} />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+          <div style={{ flex: 1 }}>
+            {fixedPie.map((d, i) => (
+              <div key={i} style={{ marginBottom: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                  <span style={{ color: d.color, fontSize: 12, fontWeight: 600 }}>● {d.name}</span>
+                  <span style={{ fontFamily: "monospace", fontSize: 12 }}>{fmt(d.value)}</span>
+                </div>
+                <ProgressBar value={d.value} max={A.fixedIncome} color={d.color} />
+              </div>
+            ))}
+            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 10, paddingTop: 10, borderTop: `1px solid ${C.border}` }}>
+              <span style={{ color: C.muted, fontSize: 12 }}>Total committed</span>
+              <span style={{ fontFamily: "monospace", color: C.red, fontWeight: 700, fontSize: 12 }}>
+                {fmt(A.necessities + A.loanRepayment)} / {fmt(A.fixedIncome)}
+              </span>
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {/* Variable split */}
+      {totalVariable > 0 ? (
         <Card>
-          <h3 style={{ margin: "0 0 4px", fontSize: 15 }}><span style={{ color: C.blue }}>●</span> Budget Allocation</h3>
-          {unbudgeted > 0 && <p style={{ color: C.muted, fontSize: 12, margin: "0 0 12px" }}>{fmt(unbudgeted)} of income not yet allocated to a category.</p>}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "center", gap: 12 }}>
-            <div style={{ height: 200 }}>
+          <SectionTitle accent={C.teal}>Variable Income Split</SectionTitle>
+          <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
+            <div style={{ flexShrink: 0, width: 130, height: 130 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={pieData} innerRadius={50} outerRadius={75} paddingAngle={3} dataKey="value">
-                    {pieData.map((d, i) => <Cell key={i} fill={d.color} />)}
+                  <Pie data={varPie} dataKey="value" innerRadius={38} outerRadius={60} paddingAngle={3}>
+                    {varPie.map((d, i) => <Cell key={i} fill={d.color} />)}
                   </Pie>
-                  <Tooltip contentStyle={{ background: "#1E293B", border: "none", borderRadius: 8, color: "white" }} formatter={v => [fmt(v)]} />
+                  <Tooltip content={<CustomTooltip />} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
-            <div style={{ display: "grid", gap: 8 }}>
-              {pieData.map(d => (
-                <div key={d.name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <div style={{ width: 8, height: 8, borderRadius: "50%", background: d.color, flexShrink: 0 }} />
-                    <span style={{ color: C.muted, fontSize: 12 }}>{d.name}</span>
+            <div style={{ flex: 1 }}>
+              {varPie.map((d, i) => (
+                <div key={i} style={{ marginBottom: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
+                    <span style={{ color: d.color, fontSize: 11, fontWeight: 600 }}>● {d.name}</span>
+                    <span style={{ fontFamily: "monospace", fontSize: 11 }}>{fmt(d.value)}</span>
                   </div>
-                  <span style={{ color: C.text, fontFamily: "monospace", fontSize: 11, fontWeight: 700 }}>{fmt(d.value)}</span>
+                  <ProgressBar value={d.value} max={totalVariable} color={d.color} />
                 </div>
               ))}
             </div>
           </div>
         </Card>
+      ) : (
+        <Card style={{ textAlign: "center", padding: 28 }}>
+          <div style={{ fontSize: 28, marginBottom: 8 }}>💸</div>
+          <div style={{ color: C.muted, fontSize: 13 }}>No variable income logged yet.</div>
+        </Card>
       )}
 
-      {/* Bar chart: budget vs spent */}
-      {categories.length > 0 && (
+      {/* Loan progress */}
+      <Card>
+        <SectionTitle accent={C.blue}>Loan Paydown Progress</SectionTitle>
+        <div style={{ marginBottom: 14 }}>
+          <ProgressBar
+            value={A.loanBalance - remaining}
+            max={A.loanBalance}
+            color={C.blue}
+            label={`Paid: ${fmt(A.loanBalance - remaining)} of ${fmt(A.loanBalance)}`}
+          />
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+          {[
+            { label: "Remaining",  value: fmt(remaining),         color: C.red   },
+            { label: "Monthly Pmt",value: fmt(A.loanRepayment),   color: C.blue  },
+            { label: "Months Left",value: monthsLeft + " mo",     color: monthsLeft <= 6 ? C.green : C.gold },
+          ].map((s, i) => (
+            <div key={i} style={{ textAlign: "center", padding: "8px 0" }}>
+              <div style={{ color: s.color, fontFamily: "monospace", fontWeight: 800, fontSize: 15 }}>{s.value}</div>
+              <div style={{ color: C.muted, fontSize: 10, marginTop: 3, textTransform: "uppercase", letterSpacing: 0.5 }}>{s.label}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+// ── Variable Income Tab ───────────────────────────────────────────────────────
+function VariableTab({ A, log, onAdd, onRemove }) {
+  const [entry, setEntry] = useState({ date: new Date().toISOString().split("T")[0], source: "", amount: "" });
+  const totalVariable = log.reduce((s, e) => s + e.amount, 0);
+  const isLow = totalVariable > 0 && totalVariable < LOW_INCOME_THRESHOLD;
+
+  const splitRules = [
+    { label: "Investment",   pct: A.investPct,   color: C.teal   },
+    { label: "Loan Paydown", pct: A.loanDownPct, color: C.blue   },
+    { label: "Hendrix Spend",pct: A.spendPct,    color: C.gold   },
+    { label: "GF Spend",     pct: A.spendPct,    color: C.purple },
+    { label: "Clothes",      pct: A.clothesPct,  color: C.orange, capped: isLow },
+  ];
+
+  return (
+    <div style={{ display: "grid", gap: 16 }}>
+      {isLow && (
+        <div style={{ background: `${C.gold}18`, border: `1px solid ${C.gold}44`, borderRadius: 10, padding: "10px 14px" }}>
+          <div style={{ color: C.gold, fontWeight: 700, fontSize: 12 }}>⚠️ LOW INCOME MONTH — CLOTHES CAPPED AT ₦10,000</div>
+        </div>
+      )}
+
+      {/* Log entry */}
+      <Card>
+        <SectionTitle accent={C.teal}>Log Variable Income</SectionTitle>
+        <div style={{ display: "grid", gap: 10 }}>
+          <input type="date" value={entry.date}
+            onChange={e => setEntry({ ...entry, date: e.target.value })}
+            style={inputStyle}
+          />
+          <input placeholder="Source (e.g. Freelance — Client A)" value={entry.source}
+            onChange={e => setEntry({ ...entry, source: e.target.value })}
+            style={inputStyle}
+          />
+          <input type="number" placeholder="Amount (₦)" value={entry.amount}
+            onChange={e => setEntry({ ...entry, amount: e.target.value })}
+            onKeyDown={e => { if (e.key === "Enter" && entry.source && entry.amount) { onAdd(entry); setEntry(p => ({ ...p, source: "", amount: "" })); } }}
+            style={inputStyle}
+          />
+          <button
+            disabled={!entry.source || !entry.amount}
+            onClick={() => { onAdd(entry); setEntry(p => ({ ...p, source: "", amount: "" })); }}
+            style={{ background: C.teal, color: C.bg, border: "none", borderRadius: 8, padding: 12, fontWeight: 800, fontSize: 13, cursor: "pointer", opacity: (!entry.source || !entry.amount) ? 0.4 : 1 }}
+          >+ ADD ENTRY</button>
+        </div>
+      </Card>
+
+      {/* Split rules */}
+      <Card>
+        <SectionTitle accent={C.gold}>Auto-Split Rules</SectionTitle>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          {splitRules.map((r, i) => (
+            <div key={i} style={{ background: C.bg, borderRadius: 8, padding: "10px 12px", border: `1px solid ${r.capped ? C.orange + "44" : C.border}` }}>
+              <div style={{ color: r.color, fontSize: 11, fontWeight: 700 }}>{r.label}</div>
+              <div style={{ color: C.text, fontFamily: "monospace", fontWeight: 800, fontSize: 18, marginTop: 2 }}>{pct(r.pct)}</div>
+              {r.capped && <div style={{ color: C.gold, fontSize: 10, marginTop: 2 }}>⚠️ Capped ₦10k</div>}
+            </div>
+          ))}
+        </div>
+        <div style={{ color: C.muted, fontSize: 11, marginTop: 10, fontStyle: "italic" }}>Edit percentages in Settings.</div>
+      </Card>
+
+      {/* Log list */}
+      {log.length > 0 && (
         <Card>
-          <h3 style={{ margin: "0 0 16px", fontSize: 15 }}><span style={{ color: C.teal }}>●</span> Budget vs Actual</h3>
-          <div style={{ height: 200 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={categories.map((c, i) => ({
-                name: c.name,
-                Budget: c.budget || 0,
-                Spent: expenses.filter(e => e.categoryId === c.id).reduce((s, e) => s + e.amount, 0),
-                color: PALETTE[i % PALETTE.length],
-              }))} margin={{ top: 0, right: 0, left: 0, bottom: 0 }}>
-                <XAxis dataKey="name" tick={{ fill: C.muted, fontSize: 10 }} axisLine={false} tickLine={false} />
-                <YAxis hide />
-                <Tooltip contentStyle={{ background: "#1E293B", border: "none", borderRadius: 8, color: "white" }} formatter={v => [fmt(v)]} />
-                <Bar dataKey="Budget" fill={C.blue} radius={[4, 4, 0, 0]} opacity={0.4} />
-                <Bar dataKey="Spent"  fill={C.teal} radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-          <div style={{ display: "flex", gap: 16, marginTop: 8, justifyContent: "center" }}>
-            {[{ label: "Budget", color: C.blue }, { label: "Spent", color: C.teal }].map(l => (
-              <div key={l.label} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: C.muted }}>
-                <div style={{ width: 10, height: 10, background: l.color, borderRadius: 3 }} />{l.label}
+          <SectionTitle accent={C.purple}>Income Log</SectionTitle>
+          {log.map(e => {
+            const splits = [
+              { label: "Investment",   val: e.amount * A.investPct,                  color: C.teal   },
+              { label: "Loan Paydown", val: e.amount * A.loanDownPct,                color: C.blue   },
+              { label: "Hendrix",      val: e.amount * A.spendPct,                   color: C.gold   },
+              { label: "GF",           val: e.amount * A.spendPct,                   color: C.purple },
+              { label: "Clothes",      val: clothesAmt(e.amount, A.clothesPct),      color: C.orange },
+            ];
+            return (
+              <div key={e.id} style={{ background: C.bg, border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 14px", marginBottom: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>{e.source}</div>
+                    <div style={{ color: C.muted, fontSize: 11, marginTop: 2 }}>{e.date}</div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <span style={{ color: C.teal, fontFamily: "monospace", fontWeight: 800, fontSize: 15 }}>{fmt(e.amount)}</span>
+                    <button onClick={() => onRemove(e.id)} style={{ background: `${C.red}22`, color: C.red, border: "none", borderRadius: 6, padding: "4px 8px", fontSize: 11, cursor: "pointer", fontWeight: 700 }}>✕</button>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5, marginTop: 10 }}>
+                  {splits.map((s, j) => (
+                    <div key={j} style={{ background: C.card, borderRadius: 6, padding: "5px 8px" }}>
+                      <div style={{ color: s.color, fontSize: 10, fontWeight: 600 }}>{s.label}</div>
+                      <div style={{ fontFamily: "monospace", fontSize: 12, marginTop: 1 }}>{fmt(s.val)}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Totals */}
+          <div style={{ background: `${C.gold}15`, border: `1px solid ${C.gold}44`, borderRadius: 10, padding: "14px 16px", marginTop: 4 }}>
+            <div style={{ color: C.gold, fontSize: 11, fontWeight: 700, marginBottom: 8, letterSpacing: 0.5 }}>TOTALS</div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+              <span style={{ color: C.muted, fontSize: 12 }}>Total Received</span>
+              <span style={{ color: C.gold, fontFamily: "monospace", fontWeight: 800 }}>{fmt(totalVariable)}</span>
+            </div>
+            {[
+              { label: "→ Investment",   val: totalVariable * A.investPct,                     color: C.teal   },
+              { label: "→ Loan Paydown", val: totalVariable * A.loanDownPct,                   color: C.blue   },
+              { label: "→ Hendrix",      val: totalVariable * A.spendPct,                      color: C.gold   },
+              { label: "→ GF",           val: totalVariable * A.spendPct,                      color: C.purple },
+              { label: "→ Clothes",      val: clothesAmt(totalVariable, A.clothesPct),         color: C.orange },
+            ].map((s, i) => (
+              <div key={i} style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
+                <span style={{ color: s.color, fontSize: 12 }}>{s.label}</span>
+                <span style={{ fontFamily: "monospace", fontSize: 12 }}>{fmt(s.val)}</span>
               </div>
             ))}
           </div>
@@ -229,307 +416,266 @@ function Dashboard({ month, categories, expenses, income }) {
   );
 }
 
-// ── Budget Setup Tab ──────────────────────────────────────────────────────────
-function BudgetSetup({ income, setIncome, categories, setCategories }) {
-  const [name, setName]     = useState("");
-  const [budget, setBudget] = useState("");
-  const [editId, setEditId] = useState(null);
+// ── Windfall Tab ──────────────────────────────────────────────────────────────
+function WindfallTab({ A }) {
+  const allocatable = A.windfall - A.phoneCost;
+  const wfLoan  = allocatable * A.wfLoanPct;
+  const wfInv   = allocatable * A.wfInvPct;
+  const wfEF    = allocatable * A.wfEfPct;
+  const wfSpend = allocatable * A.wfSpendPct;
 
-  const totalCat = categories.reduce((s, c) => s + (c.budget || 0), 0);
-
-  const addOrUpdate = () => {
-    if (!name.trim()) return;
-    if (editId) {
-      setCategories(categories.map(c => c.id === editId ? { ...c, name: name.trim(), budget: parseFloat(budget) || 0 } : c));
-      setEditId(null);
-    } else {
-      setCategories([...categories, { id: uid(), name: name.trim(), budget: parseFloat(budget) || 0 }]);
-    }
-    setName(""); setBudget("");
-  };
-
-  const startEdit = c => { setEditId(c.id); setName(c.name); setBudget(String(c.budget || "")); };
-  const cancel    = () => { setEditId(null); setName(""); setBudget(""); };
+  const barData = [
+    { name: "Phone",          value: A.phoneCost,    color: C.red    },
+    { name: "Loan Paydown",   value: wfLoan,         color: C.blue   },
+    { name: "Investment",     value: wfInv,          color: C.teal   },
+    { name: "Emergency Fund", value: wfEF,           color: C.green  },
+    { name: "Spend",          value: wfSpend,        color: C.gold   },
+  ];
 
   return (
-    <div style={{ display: "grid", gap: 20 }}>
-      {/* Income */}
+    <div style={{ display: "grid", gap: 16 }}>
       <Card>
-        <h3 style={{ margin: "0 0 16px", fontSize: 15 }}><span style={{ color: C.teal }}>●</span> Monthly Income</h3>
-        <Field label="Total Income (₦)" type="number" placeholder="0" value={income || ""} onChange={e => setIncome(parseFloat(e.target.value) || 0)} />
-        {income > 0 && totalCat > 0 && (
-          <div style={{ marginTop: 12, fontSize: 12, color: income - totalCat >= 0 ? C.teal : C.red }}>
-            {income - totalCat >= 0 ? `₦${Math.round(income - totalCat).toLocaleString("en-NG")} unallocated` : `Over budget by ₦${Math.round(totalCat - income).toLocaleString("en-NG")}`}
+        <SectionTitle accent={C.gold}>Windfall Plan — {fmt(A.windfall)}</SectionTitle>
+        <div style={{ background: `${C.red}18`, border: `1px solid ${C.red}44`, borderRadius: 10, padding: "10px 14px", marginBottom: 16 }}>
+          <div style={{ color: C.red, fontWeight: 700, fontSize: 12 }}>⚠️ Phone cost is {((A.phoneCost / A.windfall) * 100).toFixed(0)}% of windfall on a depreciating asset while carrying loan debt.</div>
+        </div>
+        {[
+          { label: "Windfall In",    value: A.windfall,    color: C.green, bold: true },
+          { label: "Less: Phone",    value: -A.phoneCost,  color: C.red               },
+          { label: "Allocatable",    value: allocatable,   color: C.gold,  bold: true },
+        ].map((row, i) => (
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 0", borderBottom: i < 2 ? `1px solid ${C.border}` : "none" }}>
+            <span style={{ color: row.bold ? row.color : C.muted, fontSize: 13, fontWeight: row.bold ? 700 : 400 }}>{row.label}</span>
+            <span style={{ color: row.color, fontFamily: "monospace", fontWeight: row.bold ? 800 : 600, fontSize: row.bold ? 17 : 14 }}>
+              {row.value < 0 ? "-" : ""}{fmt(Math.abs(row.value))}
+            </span>
           </div>
-        )}
+        ))}
       </Card>
 
-      {/* Add / Edit category */}
       <Card>
-        <h3 style={{ margin: "0 0 16px", fontSize: 15 }}>
-          <span style={{ color: C.gold }}>●</span> {editId ? "Edit Category" : "Add Expense Category"}
-        </h3>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
-          <Field label="Category Name" placeholder="e.g. Loans, Rent, Food…" value={name} onChange={e => setName(e.target.value)}
-            onKeyDown={e => e.key === "Enter" && addOrUpdate()} />
-          <Field label="Budgeted Amount (₦)" type="number" placeholder="0" value={budget} onChange={e => setBudget(e.target.value)}
-            onKeyDown={e => e.key === "Enter" && addOrUpdate()} />
+        <SectionTitle accent={C.teal}>Allocation Breakdown</SectionTitle>
+        <div style={{ height: 180, marginBottom: 16 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={barData} layout="vertical" barSize={12}>
+              <XAxis type="number" tick={{ fill: C.muted, fontSize: 9 }} tickFormatter={v => "₦" + (v / 1000).toFixed(0) + "k"} />
+              <YAxis type="category" dataKey="name" tick={{ fill: C.muted, fontSize: 10 }} width={100} />
+              <Tooltip content={<CustomTooltip />} />
+              <Bar dataKey="value" radius={[0, 6, 6, 0]}>
+                {barData.map((d, i) => <Cell key={i} fill={d.color} />)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
         </div>
-        <div style={{ display: "flex", gap: 10 }}>
-          <Btn onClick={addOrUpdate} disabled={!name.trim()} color={C.teal} style={{ flex: 1 }}>
-            {editId ? "Save Changes" : "Add Category"}
-          </Btn>
-          {editId && <Btn onClick={cancel} color="transparent">Cancel</Btn>}
-        </div>
+        {barData.map((d, i) => (
+          <div key={i} style={{ marginBottom: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
+              <span style={{ color: d.color, fontSize: 12 }}>● {d.name}</span>
+              <span style={{ fontFamily: "monospace", fontSize: 12 }}>{fmt(d.value)}</span>
+            </div>
+            <ProgressBar value={d.value} max={A.windfall} color={d.color} />
+          </div>
+        ))}
       </Card>
 
-      {/* Category list */}
-      {categories.length > 0 && (
-        <Card>
-          <h3 style={{ margin: "0 0 16px", fontSize: 15 }}><span style={{ color: C.blue }}>●</span> Your Categories</h3>
-          <div style={{ display: "grid", gap: 10 }}>
-            {categories.map((c, i) => (
-              <div key={c.id} style={{
-                display: "flex", justifyContent: "space-between", alignItems: "center",
-                padding: "12px 16px", background: "rgba(255,255,255,0.03)",
-                borderRadius: 12, border: `1px solid ${C.border}`,
-                borderLeft: `4px solid ${PALETTE[i % PALETTE.length]}`,
-              }}>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 14 }}>{c.name}</div>
-                  {c.budget > 0 && <div style={{ color: C.muted, fontSize: 12, marginTop: 2, fontFamily: "monospace" }}>{fmt(c.budget)}</div>}
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <Btn small color="transparent" onClick={() => startEdit(c)}>Edit</Btn>
-                  <Btn small color={C.red} onClick={() => setCategories(categories.filter(x => x.id !== c.id))}>✕</Btn>
-                </div>
-              </div>
-            ))}
+      {A.receivables > 0 && (
+        <Card style={{ background: `${C.muted}10`, border: `1px dashed ${C.border}` }}>
+          <SectionTitle accent={C.muted}>Receivables — Don't Count On It</SectionTitle>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ color: C.muted, fontSize: 12 }}>Outstanding (rough estimate)</span>
+            <span style={{ color: C.muted, fontFamily: "monospace", fontWeight: 700, fontSize: 16 }}>{fmt(A.receivables)}</span>
           </div>
-          <div style={{ marginTop: 16, paddingTop: 16, borderTop: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between" }}>
-            <span style={{ color: C.muted, fontSize: 13 }}>Total budgeted</span>
-            <span style={{ fontFamily: "monospace", fontWeight: 800, color: income > 0 && totalCat > income ? C.red : C.gold }}>{fmt(totalCat)}</span>
-          </div>
+          <div style={{ color: C.muted, fontSize: 11, marginTop: 8, fontStyle: "italic" }}>Log as variable income when received.</div>
         </Card>
       )}
     </div>
   );
 }
 
-// ── Expenses Tab ──────────────────────────────────────────────────────────────
-function Expenses({ categories, expenses, setExpenses }) {
-  const [form, setForm] = useState({ categoryId: "", note: "", amount: "", date: now() });
-  const f = k => v => setForm(p => ({ ...p, [k]: v }));
+// ── Loans Tab ─────────────────────────────────────────────────────────────────
+function LoansTab({ A, log }) {
+  const totalVariable = log.reduce((s, e) => s + e.amount, 0);
+  const allocatable = A.windfall - A.phoneCost;
+  const wfLoan      = allocatable * A.wfLoanPct;
+  const varLoan     = totalVariable * A.loanDownPct;
+  const remaining   = Math.max(0, A.loanBalance - wfLoan - varLoan);
+  const monthsLeft  = remaining > 0 ? Math.ceil(remaining / A.loanRepayment) : 0;
+  const withoutWF   = Math.ceil(A.loanBalance / A.loanRepayment);
+  const saved       = withoutWF - monthsLeft;
 
-  const add = () => {
-    if (!form.categoryId || !form.amount) return;
-    setExpenses([...expenses, { id: uid(), ...form, amount: parseFloat(form.amount) }]);
-    setForm(p => ({ ...p, note: "", amount: "" }));
-  };
-
-  const grouped = categories.map(c => ({
-    ...c, items: expenses.filter(e => e.categoryId === c.id),
-    total: expenses.filter(e => e.categoryId === c.id).reduce((s, e) => s + e.amount, 0),
-  })).filter(c => c.items.length > 0);
+  const projection = Array.from({ length: Math.min(monthsLeft + 2, 13) }, (_, i) => ({
+    month: i === 0 ? "Now" : `M${i}`,
+    balance: Math.max(0, remaining - A.loanRepayment * i),
+  }));
 
   return (
-    <div style={{ display: "grid", gap: 20 }}>
-      {categories.length === 0 && (
-        <div style={{ textAlign: "center", padding: 32, color: C.muted, background: "rgba(255,255,255,0.02)", borderRadius: 16, border: `1px dashed ${C.border}` }}>
-          Add expense categories in the Budget tab first.
+    <div style={{ display: "grid", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <StatBadge label="Original Balance" value={fmt(A.loanBalance)} color={C.muted} />
+        <StatBadge label="Remaining"        value={fmt(remaining)}     color={C.blue}  />
+        <StatBadge label="Monthly Payment"  value={fmt(A.loanRepayment)} color={C.gold} />
+        <StatBadge label="Months Left"      value={monthsLeft + " mo"} color={monthsLeft <= 6 ? C.green : C.red} />
+      </div>
+
+      <Card>
+        <SectionTitle accent={C.blue}>Paydown Progress</SectionTitle>
+        <div style={{ marginBottom: 20 }}>
+          <ProgressBar value={A.loanBalance - remaining} max={A.loanBalance} color={C.blue}
+            label={`${fmt(A.loanBalance - remaining)} paid of ${fmt(A.loanBalance)}`} />
         </div>
-      )}
+        <div style={{ height: 150 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={projection}>
+              <XAxis dataKey="month" tick={{ fill: C.muted, fontSize: 10 }} />
+              <YAxis tick={{ fill: C.muted, fontSize: 9 }} tickFormatter={v => "₦" + (v / 1000).toFixed(0) + "k"} />
+              <Tooltip formatter={v => [fmt(v), "Balance"]} contentStyle={{ background: C.card, border: `1px solid ${C.border}`, color: C.text }} />
+              <Line type="monotone" dataKey="balance" stroke={C.blue} strokeWidth={2} dot={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </Card>
 
-      {categories.length > 0 && (
-        <Card>
-          <h3 style={{ margin: "0 0 16px", fontSize: 15 }}><span style={{ color: C.teal }}>●</span> Log an Expense</h3>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
-            {/* Category select */}
-            <div>
-              <div style={{ color: C.muted, fontSize: 11, fontWeight: 600, marginBottom: 5, textTransform: "uppercase", letterSpacing: 0.8 }}>Category</div>
-              <select
-                value={form.categoryId}
-                onChange={e => f("categoryId")(e.target.value)}
-                style={{
-                  width: "100%", background: "rgba(0,0,0,0.25)",
-                  border: `1px solid ${C.border}`, borderRadius: 10,
-                  padding: "11px 14px", color: form.categoryId ? C.text : C.muted,
-                  fontSize: 14, outline: "none", boxSizing: "border-box", cursor: "pointer",
-                }}
-              >
-                <option value="" disabled>Select category…</option>
-                {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
-            </div>
-            <Field label="Date" type="date" value={form.date} onChange={e => f("date")(e.target.value)} />
+      <Card>
+        <SectionTitle accent={C.teal}>Impact of Windfall Paydown</SectionTitle>
+        {[
+          { label: "Without windfall payment", months: withoutWF, color: C.red   },
+          { label: "With windfall (350k paid)", months: monthsLeft, color: C.green },
+          { label: "Months saved",              months: saved,      color: C.gold  },
+        ].map((r, i) => (
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "10px 0", borderBottom: i < 2 ? `1px solid ${C.border}` : "none" }}>
+            <span style={{ color: C.muted, fontSize: 12 }}>{r.label}</span>
+            <span style={{ color: r.color, fontFamily: "monospace", fontWeight: 700 }}>{r.months} months</span>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 12, marginBottom: 12 }}>
-            <Field label="Note / Description" placeholder="e.g. GTB monthly loan" value={form.note} onChange={e => f("note")(e.target.value)}
-              onKeyDown={e => e.key === "Enter" && add()} />
-            <Field label="Amount (₦)" type="number" placeholder="0" value={form.amount} onChange={e => f("amount")(e.target.value)}
-              onKeyDown={e => e.key === "Enter" && add()} />
-          </div>
-          <Btn onClick={add} disabled={!form.categoryId || !form.amount} color={C.teal} style={{ width: "100%" }}>
-            Add Expense
-          </Btn>
-        </Card>
-      )}
+        ))}
+      </Card>
+    </div>
+  );
+}
 
-      {/* Grouped expense list */}
-      {grouped.map((c, ci) => (
-        <Card key={c.id}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-            <h3 style={{ margin: 0, fontSize: 15 }}>
-              <span style={{ color: PALETTE[ci % PALETTE.length] }}>●</span> {c.name}
-            </h3>
-            <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-              {c.budget > 0 && <span style={{ color: C.muted, fontSize: 11 }}>{fmt(c.budget)} budgeted</span>}
-              <span style={{ fontFamily: "monospace", fontWeight: 800, color: c.budget > 0 && c.total > c.budget ? C.red : C.teal }}>{fmt(c.total)}</span>
-            </div>
-          </div>
-          <div style={{ display: "grid", gap: 8 }}>
-            {[...c.items].reverse().map(e => (
-              <div key={e.id} style={{
-                display: "flex", justifyContent: "space-between", alignItems: "center",
-                padding: "10px 14px", background: "rgba(255,255,255,0.02)",
-                borderRadius: 10, border: `1px solid ${C.border}`,
-              }}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{e.note || "—"}</div>
-                  <div style={{ color: C.muted, fontSize: 11, marginTop: 1 }}>{e.date}</div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <span style={{ fontFamily: "monospace", fontWeight: 700, color: C.text }}>{fmt(e.amount)}</span>
-                  <button onClick={() => setExpenses(expenses.filter(x => x.id !== e.id))}
-                    style={{ background: "transparent", border: "none", color: C.red, cursor: "pointer", fontWeight: 700, fontSize: 11, padding: 0 }}>✕</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
+// ── Settings Tab ──────────────────────────────────────────────────────────────
+function SettingsTab({ A, onChange }) {
+  const fields = [
+    { key: "fixedIncome",   label: "Fixed Income (₦)"             },
+    { key: "necessities",   label: "Necessities (₦)"              },
+    { key: "loanRepayment", label: "Monthly Loan Payment (₦)"     },
+    { key: "loanBalance",   label: "Loan Balance (₦)"             },
+    { key: "windfall",      label: "Windfall (₦)"                 },
+    { key: "phoneCost",     label: "Phone Cost (₦)"               },
+    { key: "receivables",   label: "Receivables (₦)"              },
+    { key: "investPct",     label: "Investment %",    isPct: true  },
+    { key: "loanDownPct",   label: "Loan Paydown %",  isPct: true  },
+    { key: "spendPct",      label: "Each Spend %",    isPct: true  },
+    { key: "clothesPct",    label: "Clothes %",       isPct: true  },
+    { key: "wfLoanPct",     label: "Windfall → Loans %", isPct: true },
+    { key: "wfInvPct",      label: "Windfall → Invest %", isPct: true },
+    { key: "wfEfPct",       label: "Windfall → EF %",    isPct: true },
+    { key: "wfSpendPct",    label: "Windfall → Spend %", isPct: true },
+  ];
+
+  return (
+    <Card>
+      <SectionTitle accent={C.gold}>Assumptions — tap any value to edit</SectionTitle>
+      <div style={{ color: C.muted, fontSize: 11, marginBottom: 16 }}>Click any number to edit it. Changes save instantly.</div>
+      {fields.map(f => (
+        <div key={f.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 0", borderBottom: `1px solid ${C.border}` }}>
+          <span style={{ color: C.muted, fontSize: 12 }}>{f.label}</span>
+          <InlineNum
+            value={A[f.key]}
+            isPct={f.isPct}
+            onChange={v => onChange({ ...A, [f.key]: v })}
+          />
+        </div>
       ))}
-
-      {expenses.length === 0 && categories.length > 0 && (
-        <div style={{ textAlign: "center", padding: 32, color: C.muted }}>No expenses logged yet.</div>
-      )}
-    </div>
+    </Card>
   );
 }
 
-// ── History Tab ───────────────────────────────────────────────────────────────
-function History({ allData }) {
-  const keys = Object.keys(allData).sort().reverse();
-  if (keys.length === 0) return (
-    <div style={{ textAlign: "center", padding: 40, color: C.muted }}>No history yet.</div>
-  );
-  return (
-    <div style={{ display: "grid", gap: 12 }}>
-      {keys.map(k => {
-        const m = allData[k];
-        const spent = (m.expenses || []).reduce((s, e) => s + e.amount, 0);
-        const rem   = (m.income || 0) - spent;
-        return (
-          <div key={k} style={{
-            padding: "16px 20px", background: "rgba(255,255,255,0.03)",
-            border: `1px solid ${C.border}`, borderRadius: 16,
-            display: "flex", justifyContent: "space-between", alignItems: "center",
-          }}>
-            <div>
-              <div style={{ fontWeight: 800, fontSize: 15 }}>{monthLabel(k)}</div>
-              <div style={{ color: C.muted, fontSize: 12, marginTop: 3 }}>
-                {(m.categories || []).length} categories · {(m.expenses || []).length} expenses
-              </div>
-            </div>
-            <div style={{ textAlign: "right" }}>
-              <div style={{ fontFamily: "monospace", fontSize: 13, color: C.muted }}>Spent {fmt(spent)}</div>
-              <div style={{ fontFamily: "monospace", fontWeight: 800, color: rem >= 0 ? C.teal : C.red }}>{rem >= 0 ? `+${fmt(rem)}` : fmt(rem)} left</div>
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
+// ── Input style constant ──────────────────────────────────────────────────────
+const inputStyle = {
+  background: "#080C14",
+  border: `1px solid #1E2D45`,
+  borderRadius: 8,
+  padding: "10px 12px",
+  color: "#E2E8F0",
+  fontSize: 13,
+  width: "100%",
+  boxSizing: "border-box",
+  fontFamily: "inherit",
+  outline: "none",
+};
 
 // ── Main App ──────────────────────────────────────────────────────────────────
 export default function App() {
-  const today = new Date();
-  const [activeMonth, setActiveMonth] = useState(monthKey(today.getFullYear(), today.getMonth()));
-  const [allData,     setAllData]     = useState(() => load());
-  const [tab,         setTab]         = useState("dashboard");
+  const [data, setData] = useState(() => loadData());
+  const [tab,  setTab]  = useState("overview");
 
-  // Per-month data
-  const monthData = allData[activeMonth] || { income: 0, categories: [], expenses: [] };
+  const update = useCallback(next => { setData(next); saveData(next); }, []);
 
-  const updateMonth = useCallback((patch) => {
-    const next = { ...allData, [activeMonth]: { ...monthData, ...patch } };
-    setAllData(next);
-    save(next);
-  }, [allData, activeMonth, monthData]);
+  const A   = data.assumptions;
+  const log = data.variableLog;
 
-  const setIncome     = v  => updateMonth({ income: v });
-  const setCategories = cs => updateMonth({ categories: cs });
-  const setExpenses   = es => updateMonth({ expenses: es });
+  const totalVariable = log.reduce((s, e) => s + e.amount, 0);
+  const fixedRem      = A.fixedIncome - A.necessities - A.loanRepayment;
 
-  const TABS = ["dashboard", "budget", "expenses", "history"];
+  const addEntry = entry => {
+    const next = { ...data, variableLog: [...log, { ...entry, amount: parseFloat(entry.amount), id: Date.now() }] };
+    update(next);
+  };
+  const removeEntry = id => update({ ...data, variableLog: log.filter(e => e.id !== id) });
+  const updateA     = a  => update({ ...data, assumptions: a });
+
+  const TABS = ["overview", "variable", "windfall", "loans", "settings"];
 
   return (
-    <div style={{ background: C.grad, minHeight: "100vh", fontFamily: "'Inter', system-ui, sans-serif", color: C.text, paddingBottom: 80 }}>
+    <div style={{ background: C.bg, minHeight: "100vh", fontFamily: "'Segoe UI', system-ui, sans-serif", color: C.text, paddingBottom: 48 }}>
       {/* Header */}
-      <header style={{ padding: "28px 24px 0", maxWidth: 920, margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <div>
-          <h1 style={{ fontSize: 22, fontWeight: 900, margin: 0, letterSpacing: -0.5 }}>
-            HNDX<span style={{ color: C.gold }}>.BUDGET</span>
-          </h1>
-          <p style={{ color: C.muted, fontSize: 11, marginTop: 3 }}>Monthly Budget Planner</p>
+      <div style={{
+        background: "linear-gradient(180deg,#0A1628 0%,#080C14 100%)",
+        borderBottom: `1px solid ${C.border}`,
+        padding: "20px 20px 0",
+        position: "sticky", top: 0, zIndex: 100,
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", maxWidth: 900, margin: "0 auto" }}>
+          <div>
+            <div style={{ color: C.gold, fontSize: 10, letterSpacing: 3, textTransform: "uppercase", marginBottom: 3, fontWeight: 700 }}>Budget System</div>
+            <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: -0.5 }}>Hendrix & GF</div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{
+              display: "inline-block", background: fixedRem <= 0 ? `${C.red}22` : `${C.green}22`,
+              border: `1px solid ${fixedRem <= 0 ? C.red + "44" : C.green + "44"}`,
+              borderRadius: 6, padding: "2px 8px", fontSize: 11, fontWeight: 700,
+              color: fixedRem <= 0 ? C.red : C.green, letterSpacing: 1,
+            }}>{fixedRem <= 0 ? "TIGHT" : "OK"}</div>
+            <div style={{ color: C.muted, fontSize: 11, marginTop: 3 }}>
+              {new Date().toLocaleDateString("en-NG", { month: "long", year: "numeric" })}
+            </div>
+          </div>
         </div>
-        <MonthPicker current={activeMonth} onChange={m => { setActiveMonth(m); setTab("dashboard"); }} />
-      </header>
 
-      <main style={{ maxWidth: 920, margin: "0 auto", padding: "20px 20px 0" }}>
         {/* Nav */}
-        <div style={{
-          display: "flex", gap: 6, marginBottom: 28, padding: 4,
-          background: "rgba(0,0,0,0.25)", borderRadius: 14,
-          border: `1px solid ${C.border}`, overflowX: "auto",
-        }}>
+        <div style={{ display: "flex", gap: 4, marginTop: 14, overflowX: "auto", paddingBottom: 2, maxWidth: 900, margin: "14px auto 0" }}>
           {TABS.map(t => (
             <button key={t} onClick={() => setTab(t)} style={{
-              flex: 1, minWidth: 80, padding: "10px 12px",
-              borderRadius: 10, border: "none",
               background: tab === t ? C.gold : "transparent",
               color: tab === t ? C.bg : C.muted,
-              fontWeight: 700, fontSize: 12, textTransform: "uppercase",
-              cursor: "pointer", transition: "all 0.2s",
+              border: `1px solid ${tab === t ? C.gold : C.border}`,
+              borderRadius: 8, padding: "6px 14px", fontSize: 11,
+              fontWeight: 700, letterSpacing: 1, textTransform: "uppercase",
+              cursor: "pointer", whiteSpace: "nowrap", transition: "all 0.15s",
             }}>{t}</button>
           ))}
         </div>
+      </div>
 
-        {tab === "dashboard" && (
-          <Dashboard
-            month={activeMonth}
-            income={monthData.income}
-            categories={monthData.categories}
-            expenses={monthData.expenses}
-          />
-        )}
-        {tab === "budget" && (
-          <BudgetSetup
-            income={monthData.income}
-            setIncome={setIncome}
-            categories={monthData.categories}
-            setCategories={setCategories}
-          />
-        )}
-        {tab === "expenses" && (
-          <Expenses
-            categories={monthData.categories}
-            expenses={monthData.expenses}
-            setExpenses={setExpenses}
-          />
-        )}
-        {tab === "history" && <History allData={allData} />}
-      </main>
+      {/* Content */}
+      <div style={{ padding: "20px 20px 0", maxWidth: 900, margin: "0 auto" }}>
+        {tab === "overview"  && <Overview     A={A} log={log} onUpdateA={updateA} />}
+        {tab === "variable"  && <VariableTab  A={A} log={log} onAdd={addEntry} onRemove={removeEntry} />}
+        {tab === "windfall"  && <WindfallTab  A={A} />}
+        {tab === "loans"     && <LoansTab     A={A} log={log} />}
+        {tab === "settings"  && <SettingsTab  A={A} onChange={updateA} />}
+      </div>
     </div>
   );
 }
